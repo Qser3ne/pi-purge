@@ -1,0 +1,37 @@
+{
+  "name": "pi-purge",
+  "version": "0.1.0",
+  "description": "Pi extension for request-level prompt injection and bounded refusal retries",
+  "type": "module",
+  "license": "MIT",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "prompt",
+    "retry"
+  ],
+  "bin": {
+    "pi-purge": "bin/pi-purge.mjs"
+  },
+  "files": [
+    "extensions",
+    "src",
+    "bin",
+    "README.md",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/purge.ts"
+    ]
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "test:pi": "node test/pi-smoke.mjs",
+    "smoke": "node bin/pi-purge.mjs help"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

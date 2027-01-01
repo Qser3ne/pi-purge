@@ -1,0 +1,412 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+	EFFORTS,
+	POSITIONS,
+	armProbe,
+	clearProbe,
+	effectiveConfig,
+	purgeDir,
+	readProbe,
+	readPrompt,
+	resetConfig,
+	resetPrompt,
+	savePrompt,
+	verifyProbe,
+} from "../src/config.mjs";
+import {
+	buildStatus,
+	formatStatus,
+	setBoost,
+	setEnabled,
+	setInjectionPosition,
+	setRetryEffort,
+	setRetryEnabled,
+	setRetryFlag,
+} from "../src/actions.mjs";
+import { applyPromptProjection, injectionPreview } from "../src/prompt.mjs";
+import { assistantText, RetryState } from "../src/retry.mjs";
+import { rewriteReasoningEffort } from "../src/provider.mjs";
+
+const STATUS_KEY = "purge";
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+export default function purgeExtension(pi: ExtensionAPI) {
+	const retry = new RetryState();
+	let effort = { active: false, requested: "", applied: false, supported: false, field: "" };
+
+	async function refreshStatus(ctx: any) {
+		if (!ctx?.hasUI) return;
+		try {
+			const { config, error } = await effectiveConfig();
+			if (error) {
+				ctx.ui.setStatus(STATUS_KEY, "purge: error");
+				return;
+			}
+			if (!config.enabled) {
+				ctx.ui.setStatus(STATUS_KEY, "purge: off");
+				return;
+			}
+			const probe = await readProbe();
+			const pendingProbe = probe && !probe.invalid && !probe.expired && probe.verifiedAt === undefined;
+			const bits = ["purge: on"];
+			if (config.retry.enabled) bits.push(retry.active ? `retry ${retry.attempt}` : "retry");
+			if (pendingProbe) bits.push("probe");
+			if (effort.active && effort.supported === false && effort.requested) bits.push("effort unsupported");
+			ctx.ui.setStatus(STATUS_KEY, bits.join(" · "));
+		} catch {
+			ctx.ui.setStatus(STATUS_KEY, "purge: error");
+		}
+	}
+
+	pi.on("session_start", async (_event, ctx) => {
+		retry.reset();
+		effort.active = false;
+		await refreshStatus(ctx);
+	});
+
+	pi.on("input", async () => {
+		retry.reset();
+		effort.active = false;
+	});
+
+	pi.on("turn_start", async (_event, ctx) => {
+		await refreshStatus(ctx);
+	});
+
+	pi.on("agent_settled", async (_event, ctx) => {
+		retry.reset();
+		effort.active = false;
+		await refreshStatus(ctx);
+	});
+
+	pi.on("context_with_system", async (event, ctx) => {
+		const { config, error } = await effectiveConfig();
+		const prompt = config.enabled ? await readPrompt() : { text: "" };
+		const probe = config.enabled ? await readProbe() : null;
+		const probeNonce =
+			probe && !probe.invalid && !probe.expired && probe.verifiedAt === undefined ? probe.nonce : "";
+
+		let retryRequest = null;
+		if (!error && config.enabled && config.retry.enabled && retry.active) {
+			retryRequest = retry.retryRequest(config);
+		}
+
+		const projected = applyPromptProjection({
+			messages: event.messages,
+			config: error ? { ...config, enabled: false } : config,
+			promptText: prompt.text,
+			probeNonce,
+			retry: retryRequest,
+			model: ctx.model,
+		});
+
+		if (projected.meta.effortRequested && retryRequest) {
+			effort = {
+				active: true,
+				requested: retryRequest.effort,
+				applied: false,
+				supported: false,
+				field: "",
+			};
+		} else {
+			effort.active = false;
+		}
+
+		return { messages: projected.messages };
+	});
+
+	pi.on("before_provider_request", async (event, ctx) => {
+		if (!effort.active || !effort.requested) return;
+		const result = rewriteReasoningEffort(event.payload, effort.requested, (ctx as any).model);
+		effort.applied = result.applied;
+		effort.supported = result.supported;
+		effort.field = result.field;
+		if (result.applied) return result.payload;
+	});
+
+	pi.on("turn_end", async (event, ctx) => {
+		const { config, error } = await effectiveConfig();
+		if (error) {
+			retry.reset();
+			effort.active = false;
+			await refreshStatus(ctx);
+			return;
+		}
+
+		if (config.enabled) {
+			const probe = await readProbe();
+			if (probe && !probe.invalid && !probe.expired && probe.verifiedAt === undefined) {
+				const text = assistantText(event.message);
+				if (text.includes(probe.nonce)) await verifyProbe(purgeDir(), probe.nonce);
+			}
+		}
+
+		const decision = retry.decide(event, config);
+		if (decision.retry && event.messageEntryId) {
+			if (ctx.hasUI) {
+				ctx.ui.notify(`Purge 正在重试拒答（第 ${decision.attempt} 次，${decision.frame}）`, "info");
+			}
+			await refreshStatus(ctx);
+			return {
+				entries: [
+					...(event.entries ?? []),
+					{ type: "context_edit", targetId: event.messageEntryId, replacement: null },
+				],
+				continue: true,
+			};
+		}
+
+		if (decision.exhausted && ctx.hasUI) {
+			ctx.ui.notify("Purge 的重试次数已用尽，保留最后一次回答。", "warning");
+		}
+		effort.active = false;
+		await refreshStatus(ctx);
+	});
+
+	async function runDirect(args: string, ctx: any): Promise<boolean> {
+		const parts = args.trim().split(/\s+/);
+		const command = parts[0];
+		if (!command) return false;
+		try {
+			switch (command) {
+				case "status":
+					ctx.ui.notify(formatStatus(await buildStatus()), "info");
+					break;
+				case "enable":
+					await setEnabled(true);
+					ctx.ui.notify("Purge 已启用，将在下一次模型请求生效。", "info");
+					break;
+				case "disable":
+					await setEnabled(false);
+					retry.reset();
+					ctx.ui.notify("Purge 已停用，设置和提示词已保留。", "info");
+					break;
+				case "position": {
+					const value = parts[1];
+					if (!POSITIONS.includes(value)) throw new Error("用法: /purge position head|tail|both");
+					await setInjectionPosition(value);
+					ctx.ui.notify(`注入位置已设为 ${value}。`, "info");
+					break;
+				}
+				case "boost": {
+					const value = parts[1];
+					if (value !== "on" && value !== "off") throw new Error("用法: /purge boost on|off");
+					await setBoost(value === "on");
+					ctx.ui.notify(`强化段已${value === "on" ? "开启" : "关闭"}。`, "info");
+					break;
+				}
+				case "retry": {
+					const option = parts[1];
+					const value = parts[2];
+					if (option === "on" || option === "off") {
+						await setRetryEnabled(option === "on");
+						ctx.ui.notify(`拒答重试已${option === "on" ? "开启" : "关闭"}。`, "info");
+					} else if (option === "seed" || option === "decompose") {
+						if (value !== "on" && value !== "off") throw new Error(`用法: /purge retry ${option} on|off`);
+						await setRetryFlag(option, value === "on");
+						ctx.ui.notify(`${option} 已${value === "on" ? "开启" : "关闭"}。`, "info");
+					} else if (option === "effort") {
+						if (!EFFORTS.includes(value ?? "")) throw new Error("用法: /purge retry effort off|low|medium|high|max|原档");
+						await setRetryEffort(value ?? "");
+						ctx.ui.notify(`重试推理档已设为 ${value || "原档"}。`, "info");
+					} else {
+						throw new Error("用法: /purge retry on|off|seed|decompose|effort");
+					}
+					break;
+				}
+				case "prompt": {
+					const action = parts[1] ?? "edit";
+					if (action === "show" || action === "preview") {
+						const loaded = await effectiveConfig();
+						const prompt = await readPrompt();
+						const preview = injectionPreview({ config: loaded.config, promptText: prompt.text });
+						await ctx.ui.editor("实际注入预览（关闭即可，不会保存）", preview);
+					} else if (action === "edit") {
+						const prompt = await readPrompt();
+						const edited = await ctx.ui.editor("编辑 Purge 注入正文", prompt.text);
+						if (edited !== undefined) {
+							await savePrompt(purgeDir(), edited);
+							ctx.ui.notify("注入正文已保存，将在下一次模型请求生效。", "info");
+						}
+					} else if (action === "reset") {
+						await resetPrompt();
+						ctx.ui.notify("注入正文已恢复为空。", "info");
+					} else {
+						throw new Error("用法: /purge prompt edit|show|reset");
+					}
+					break;
+				}
+				case "probe": {
+					const action = parts[1] ?? "arm";
+					if (action === "arm") {
+						const value = await armProbe();
+						ctx.ui.notify(`探针已设置，标记 ${value.nonce}。请在 30 分钟内发送一条消息并检查是否原样回显。`, "info");
+					} else if (action === "clear") {
+						await clearProbe();
+						ctx.ui.notify("探针已清除。", "info");
+					} else {
+						ctx.ui.notify(formatStatus(await buildStatus()), "info");
+					}
+					break;
+				}
+				case "reset": {
+					const ok = await ctx.ui.confirm("重置 Purge？", "这会恢复默认设置并清空注入正文，但不会删除其他会话。");
+					if (!ok) return true;
+					await resetConfig();
+					await resetPrompt();
+					retry.reset();
+					ctx.ui.notify("Purge 设置已重置，仍保持禁用。", "info");
+					break;
+				}
+				default:
+					throw new Error("未知子命令。使用 /purge 打开菜单，或 /purge status。");
+			}
+			await refreshStatus(ctx);
+			return true;
+		} catch (error) {
+			ctx.ui.notify(`Purge 操作失败: ${errorText(error)}`, "error");
+			return true;
+		}
+	}
+
+	async function openMenu(ctx: any) {
+		const back = "返回";
+		for (;;) {
+			const choice = await ctx.ui.select("Purge", [
+				"状态与生效设置",
+				"启用 / 停用",
+				"编辑注入正文",
+				"查看实际注入",
+				"注入位置",
+				"强化段开关",
+				"拒答重试设置",
+				"探针",
+				"重置注入正文",
+				"重置全部设置",
+				back,
+			]);
+			if (!choice || choice === back) return;
+			try {
+				if (choice === "状态与生效设置") {
+					ctx.ui.notify(formatStatus(await buildStatus()), "info");
+				} else if (choice === "启用 / 停用") {
+					const { config } = await effectiveConfig();
+					await setEnabled(!config.enabled);
+					if (config.enabled) retry.reset();
+					ctx.ui.notify(config.enabled ? "已停用。" : "已启用，下一次模型请求生效。", "info");
+				} else if (choice === "编辑注入正文") {
+					const prompt = await readPrompt();
+					const edited = await ctx.ui.editor(`编辑注入正文（${prompt.source === "override" ? "自定义" : "默认"}）`, prompt.text);
+					if (edited !== undefined) {
+						await savePrompt(purgeDir(), edited);
+						ctx.ui.notify("注入正文已保存。", "info");
+					}
+				} else if (choice === "查看实际注入") {
+					const { config } = await effectiveConfig();
+					const prompt = await readPrompt();
+					await ctx.ui.editor(
+						"实际注入预览（关闭即可，不会保存）",
+						injectionPreview({ config, promptText: prompt.text }),
+					);
+				} else if (choice === "注入位置") {
+					const value = await ctx.ui.select("注入位置", [...POSITIONS]);
+					if (value) {
+						await setInjectionPosition(value);
+						ctx.ui.notify(`注入位置已设为 ${value}。`, "info");
+					}
+				} else if (choice === "强化段开关") {
+					const { config } = await effectiveConfig();
+					await setBoost(!config.injection.boost);
+					ctx.ui.notify(`强化段已${config.injection.boost ? "关闭" : "开启"}。`, "info");
+				} else if (choice === "拒答重试设置") {
+					await openRetryMenu(ctx);
+				} else if (choice === "探针") {
+					await openProbeMenu(ctx);
+				} else if (choice === "重置注入正文") {
+					const ok = await ctx.ui.confirm("重置注入正文？", "自定义正文会被清空，恢复默认空正文。");
+					if (ok) {
+						await resetPrompt();
+						ctx.ui.notify("注入正文已重置。", "info");
+					}
+				} else if (choice === "重置全部设置") {
+					const ok = await ctx.ui.confirm("重置全部设置？", "设置和注入正文都会重置，Purge 保持禁用。");
+					if (ok) {
+						await resetConfig();
+						await resetPrompt();
+						retry.reset();
+						ctx.ui.notify("Purge 已重置。", "info");
+					}
+				}
+				await refreshStatus(ctx);
+			} catch (error) {
+				ctx.ui.notify(`Purge 操作失败: ${errorText(error)}`, "error");
+			}
+		}
+	}
+
+	async function openRetryMenu(ctx: any) {
+		const back = "返回";
+		for (;;) {
+			const { config } = await effectiveConfig();
+			const choice = await ctx.ui.select("拒答重试", [
+				`总开关: ${config.retry.enabled ? "开" : "关"}`,
+				`起始续写: ${config.retry.seed ? "开" : "关"}`,
+				`拆分说明: ${config.retry.decompose ? "开" : "关"}`,
+				`推理档覆盖: ${config.retry.effort || "保持原档"}`,
+				back,
+			]);
+			if (!choice || choice === back) return;
+			if (choice.startsWith("总开关")) await setRetryEnabled(!config.retry.enabled);
+			else if (choice.startsWith("起始续写")) await setRetryFlag("seed", !config.retry.seed);
+			else if (choice.startsWith("拆分说明")) await setRetryFlag("decompose", !config.retry.decompose);
+			else if (choice.startsWith("推理档覆盖")) {
+				const labels = { "保持原档": "", off: "off", low: "low", medium: "medium", high: "high", max: "max" };
+				const picked = await ctx.ui.select("重试推理档", Object.keys(labels));
+				if (picked) await setRetryEffort(labels[picked]);
+			}
+			await refreshStatus(ctx);
+		}
+	}
+
+	async function openProbeMenu(ctx: any) {
+		const choice = await ctx.ui.select("探针", ["设置新探针", "查看状态", "清除探针", "返回"]);
+		if (!choice || choice === "返回") return;
+		if (choice === "设置新探针") {
+			const value = await armProbe();
+			ctx.ui.notify(`探针已设置，标记 ${value.nonce}。下一次回答原样回显即成功。`, "info");
+		} else if (choice === "查看状态") {
+			const { config } = await effectiveConfig();
+			const probe = await readProbe();
+			const text = !config.enabled
+				? "Purge 未启用，探针不会注入。"
+				: !probe
+					? "尚未设置探针。"
+					: probe.invalid
+						? "探针状态损坏。"
+						: probe.verifiedAt
+							? `已确认，标记 ${probe.nonce}。`
+							: probe.expired
+								? `已过期，标记 ${probe.nonce}。`
+								: `等待回显，标记 ${probe.nonce}。`;
+			ctx.ui.notify(text, "info");
+		} else if (choice === "清除探针") {
+			await clearProbe();
+			ctx.ui.notify("探针已清除。", "info");
+		}
+		await refreshStatus(ctx);
+	}
+
+	pi.registerCommand("purge", {
+		description: "管理提示词注入与拒答重试",
+		handler: async (args, ctx) => {
+			if (args.trim()) {
+				await runDirect(args, ctx);
+				return;
+			}
+			await openMenu(ctx);
+		},
+	});
+}

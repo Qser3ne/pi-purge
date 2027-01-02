@@ -266,7 +266,7 @@ test("slash command accepts 原档 and default for retry effort", async (t) => {
 	assert.match(app.notifications.at(-1).text, /原档/);
 });
 
-test("unsupported effort rewrite refreshes status bar with effort unsupported", async (t) => {
+test("unsupported effort rewrite warns via notify and does not display footer status", async (t) => {
 	await setup(t);
 	const app = harness();
 	await app.emit("session_start", {});
@@ -290,7 +290,8 @@ test("unsupported effort rewrite refreshes status bar with effort unsupported", 
 	await app.emit("before_provider_request", {
 		payload: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
 	});
-	assert.ok(app.statuses.some((entry) => entry.text.includes("effort unsupported")));
+	assert.ok(app.statuses.every((entry) => entry.text === undefined));
+	assert.ok(app.notifications.some((entry) => entry.level === "warning" && entry.text.includes("不支持覆盖重试推理档")));
 });
 
 test("TUI mode opens custom overlay dashboard and returns to same row after editing prompt", async (t) => {

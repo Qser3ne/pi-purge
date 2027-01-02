@@ -59,46 +59,17 @@ export default function purgeExtension(pi: ExtensionAPI) {
 		effort = { active: false, requested: "", applied: false, supported: null, field: "" };
 	}
 
-	async function refreshStatus(ctx: any, preloaded?: { config?: any; error?: string | null; probe?: any }) {
-		if (!ctx?.hasUI) return;
-		try {
-			const loaded = preloaded?.config !== undefined ? preloaded : await effectiveConfig();
-			if (loaded.error) {
-				ctx.ui.setStatus(STATUS_KEY, "purge: error");
-				return;
-			}
-			const config = loaded.config;
-			if (!config.enabled) {
-				ctx.ui.setStatus(STATUS_KEY, "purge: off");
-				return;
-			}
-			const probe = preloaded && "probe" in preloaded ? preloaded.probe : await readProbe();
-			const bits = ["purge: on"];
-			if (config.retry.enabled) bits.push(retry.active ? `retry ${retry.attempt}` : "retry");
-			if (isPendingProbe(probe)) bits.push("probe");
-			if (effort.active && effort.supported === false && effort.requested) bits.push("effort unsupported");
-			ctx.ui.setStatus(STATUS_KEY, bits.join(" · "));
-		} catch {
-			ctx.ui.setStatus(STATUS_KEY, "purge: error");
-		}
-	}
-
 	pi.on("session_start", async (_event, ctx) => {
 		resetTransientState();
-		await refreshStatus(ctx);
+		if (ctx?.hasUI) ctx.ui.setStatus(STATUS_KEY, undefined);
 	});
 
 	pi.on("input", async () => {
 		resetTransientState();
 	});
 
-	pi.on("turn_start", async (_event, ctx) => {
-		await refreshStatus(ctx);
-	});
-
-	pi.on("agent_settled", async (_event, ctx) => {
+	pi.on("agent_settled", async () => {
 		resetTransientState();
-		await refreshStatus(ctx);
 	});
 
 	pi.on("context_with_system", async (event, ctx) => {
@@ -158,7 +129,9 @@ export default function purgeExtension(pi: ExtensionAPI) {
 		effort.supported = result.supported;
 		effort.field = result.field;
 		if (!result.supported) {
-			await refreshStatus(ctx);
+			if (ctx?.hasUI) {
+				ctx.ui.notify("Purge: 当前提供方不支持覆盖重试推理档，已保持原样。", "warning");
+			}
 			return;
 		}
 		if (result.applied) return result.payload;
@@ -168,18 +141,15 @@ export default function purgeExtension(pi: ExtensionAPI) {
 		const { config, error } = await effectiveConfig();
 		if (error) {
 			resetTransientState();
-			await refreshStatus(ctx, { config, error });
 			return;
 		}
 
-		let probe: any = null;
 		if (config.enabled) {
-			probe = await readProbe();
+			const probe = await readProbe();
 			if (isPendingProbe(probe)) {
 				const text = assistantText(event.message);
 				if (text.includes(`[${probe.nonce}]`) || text.includes(probe.nonce)) {
-					const verified = await verifyProbe(purgeDir(), probe.nonce);
-					if (verified) probe = verified;
+					await verifyProbe(purgeDir(), probe.nonce);
 				}
 			}
 		}
@@ -189,7 +159,6 @@ export default function purgeExtension(pi: ExtensionAPI) {
 			if (ctx.hasUI) {
 				ctx.ui.notify(`Purge 正在重试拒答（第 ${decision.attempt} 次，${decision.frame}）`, "info");
 			}
-			await refreshStatus(ctx, { config, error: null, probe });
 			return {
 				entries: [
 					...(event.entries ?? []),
@@ -204,7 +173,6 @@ export default function purgeExtension(pi: ExtensionAPI) {
 		}
 		effort.active = false;
 		effort.supported = null;
-		await refreshStatus(ctx, { config, error: null, probe });
 	});
 
 	async function runDirect(args: string, ctx: any): Promise<boolean> {
@@ -314,7 +282,6 @@ export default function purgeExtension(pi: ExtensionAPI) {
 				default:
 					throw new Error("未知子命令。使用 /purge 打开菜单，或 /purge status。");
 			}
-			await refreshStatus(ctx);
 			return true;
 		} catch (error) {
 			ctx.ui.notify(`Purge 操作失败: ${errorText(error)}`, "error");
@@ -358,12 +325,6 @@ export default function purgeExtension(pi: ExtensionAPI) {
 								await resetPrompt();
 								resetTransientState();
 							},
-							onUpdated: (nextSnapshot: any) =>
-								refreshStatus(ctx, {
-									config: nextSnapshot.config,
-									error: nextSnapshot.usable ? null : nextSnapshot.errors[0] ?? "error",
-									probe: nextSnapshot.probe,
-								}),
 						},
 					}),
 				{
@@ -378,7 +339,6 @@ export default function purgeExtension(pi: ExtensionAPI) {
 			);
 
 			if (!result || result.action === "close") {
-				await refreshStatus(ctx);
 				return;
 			}
 			selectedId = result.selectedId ?? selectedId;
@@ -497,7 +457,6 @@ export default function purgeExtension(pi: ExtensionAPI) {
 						break;
 					}
 				}
-				await refreshStatus(ctx);
 			} catch (error) {
 				ctx.ui.notify(`Purge 操作失败: ${errorText(error)}`, "error");
 			}
@@ -539,7 +498,6 @@ export default function purgeExtension(pi: ExtensionAPI) {
 				const picked = await ctx.ui.select("重试推理档", Object.keys(labels));
 				if (picked && Object.hasOwn(labels, picked)) await setRetryEffort(labels[picked]);
 			}
-			await refreshStatus(ctx);
 		}
 	}
 
@@ -568,7 +526,6 @@ export default function purgeExtension(pi: ExtensionAPI) {
 			await clearProbe();
 			ctx.ui.notify("探针已清除。", "info");
 		}
-		await refreshStatus(ctx);
 	}
 
 	pi.registerCommand("purge", {

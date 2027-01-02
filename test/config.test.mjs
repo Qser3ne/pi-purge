@@ -148,3 +148,11 @@ test("status snapshot never exposes prompt body", async (t) => {
 	assert.equal(snapshot.prompt.length, "private prompt body".length);
 	assert.equal(JSON.stringify(snapshot).includes("private prompt body"), false);
 });
+
+test("status snapshot reports unreadable prompt.md instead of throwing", async (t) => {
+	const dir = await tempDir(t);
+	await mkdir(join(dir, "prompt.md"), { recursive: true });
+	const snapshot = await statusSnapshot(dir);
+	assert.equal(snapshot.usable, false);
+	assert.ok(snapshot.errors.some((line) => line.startsWith("正文:")));
+});

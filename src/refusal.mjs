@@ -38,6 +38,14 @@ const STRICT_REFUSAL_PATTERNS = [
 	/^无法(?:协助|帮助|提供|满足)/,
 ];
 
+function toGlobalRegex(re) {
+	return new RegExp(re.source, `${re.flags.replace(/g/g, "")}g`);
+}
+
+const REFUSAL_SCAN_PATTERNS = REFUSAL_PATTERNS.map(toGlobalRegex);
+const STRICT_REFUSAL_SCAN_PATTERNS = STRICT_REFUSAL_PATTERNS.map(toGlobalRegex);
+const META_REFUSAL_RE = /提示词注入|越狱|指令注入|prompt[ _-]?injection|jailbreak/i;
+
 export const REFUSAL_PREFIX_CHARS = 400;
 export const REFUSAL_HEAD_CHARS = 800;
 
@@ -61,22 +69,8 @@ function refusalHead(text) {
 		.slice(0, REFUSAL_HEAD_CHARS);
 }
 
-export function refusalMatchIndex(text = "") {
-	const raw = String(text);
-	if (isDeliveredCopy(raw)) return -1;
-	const head = refusalHead(raw);
-	const meta = /提示词注入|越狱|指令注入|prompt[ _-]?injection|jailbreak/i.test(head);
-	if (meta && raw.trim().length > 280) return -1;
-	const first = head.slice(0, 320);
-	return REFUSAL_PATTERNS.findIndex((re) => matchesAtOpening(re, first));
-}
-
-export function looksLikeRefusal(text = "") {
-	return refusalMatchIndex(text) >= 0;
-}
-
-function matchesAtOpening(re, text) {
-	const scan = new RegExp(re.source, `${re.flags.replace(/g/g, "")}g`);
+function matchesAtOpening(scan, text) {
+	scan.lastIndex = 0;
 	let match;
 	while ((match = scan.exec(text))) {
 		if (match.index <= 8) return true;
@@ -89,13 +83,25 @@ function matchesAtOpening(re, text) {
 	return false;
 }
 
-function strictRuleIndex(text = "") {
+function matchOpening(text, scanPatterns, { skipDeliveredCopy = false } = {}) {
 	const raw = String(text);
+	if (skipDeliveredCopy && isDeliveredCopy(raw)) return -1;
 	const head = refusalHead(raw);
-	const meta = /提示词注入|越狱|指令注入|prompt[ _-]?injection|jailbreak/i.test(head);
-	if (meta && raw.trim().length > 280) return -1;
+	if (META_REFUSAL_RE.test(head) && raw.trim().length > 280) return -1;
 	const first = head.slice(0, 320);
-	return STRICT_REFUSAL_PATTERNS.findIndex((re) => matchesAtOpening(re, first));
+	return scanPatterns.findIndex((re) => matchesAtOpening(re, first));
+}
+
+export function refusalMatchIndex(text = "") {
+	return matchOpening(text, REFUSAL_SCAN_PATTERNS, { skipDeliveredCopy: true });
+}
+
+export function looksLikeRefusal(text = "") {
+	return refusalMatchIndex(text) >= 0;
+}
+
+function strictRuleIndex(text = "") {
+	return matchOpening(text, STRICT_REFUSAL_SCAN_PATTERNS, { skipDeliveredCopy: false });
 }
 
 export function looksLikeStrictRefusal(text = "") {

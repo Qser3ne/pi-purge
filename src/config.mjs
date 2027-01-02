@@ -36,6 +36,21 @@ export function defaultPromptPath() {
 	return fileURLToPath(new URL("../assets/prompt-inject.md", import.meta.url));
 }
 
+let defaultPromptCache = null;
+
+function readDefaultPrompt() {
+	if (!defaultPromptCache) {
+		defaultPromptCache = fs
+			.readFile(defaultPromptPath(), "utf8")
+			.then((text) => text.replace(/\r\n?/g, "\n"))
+			.catch((error) => {
+				defaultPromptCache = null;
+				throw error;
+			});
+	}
+	return defaultPromptCache;
+}
+
 function files(dir) {
 	return {
 		dir,
@@ -145,7 +160,6 @@ function wait(ms) {
 }
 
 async function acquireLock(lock, timeoutMs = 2000, staleMs = 30_000) {
-	await fs.mkdir(join(lock, ".."), { recursive: true, mode: 0o700 });
 	const started = Date.now();
 	for (;;) {
 		try {
@@ -207,8 +221,7 @@ export async function readPrompt(dir = purgeDir()) {
 		return { text, source: "override" };
 	} catch (error) {
 		if (error?.code === "ENOENT") {
-			const text = (await fs.readFile(defaultPromptPath(), "utf8")).replace(/\r\n?/g, "\n");
-			return { text, source: "default" };
+			return { text: await readDefaultPrompt(), source: "default" };
 		}
 		throw error;
 	}
@@ -294,18 +307,25 @@ export async function clearProbe(dir = purgeDir()) {
 }
 
 export async function statusSnapshot(dir = purgeDir(), now = Date.now()) {
-	const loaded = await loadConfig(dir);
-	const prompt = await readPrompt(dir);
-	const probe = await readProbe(dir, now);
+	const [loaded, promptResult, probe] = await Promise.all([
+		loadConfig(dir),
+		readPrompt(dir).then(
+			(value) => ({ value, error: null }),
+			(error) => ({ value: null, error: error instanceof Error ? error.message : String(error) }),
+		),
+		readProbe(dir, now),
+	]);
 	const config = loaded.config;
 	const errors = [];
 	if (loaded.error) errors.push(`配置: ${loaded.error}`);
+	if (promptResult.error) errors.push(`正文: ${promptResult.error}`);
 	if (probe?.invalid) errors.push("探针状态无法读取");
+	const prompt = promptResult.value ?? { text: "", source: "override" };
 	return {
 		version: CONFIG_VERSION,
 		dir,
 		config,
-		usable: !loaded.error,
+		usable: !loaded.error && !promptResult.error,
 		configExists: loaded.exists,
 		prompt: {
 			source: prompt.source,

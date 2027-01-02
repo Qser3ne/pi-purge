@@ -4,6 +4,15 @@ function mappedValue(model, effort) {
 	return effort;
 }
 
+function applyEffortValue(target, key, effort, model) {
+	const mapped = mappedValue(model, effort);
+	if (effort === "off" && (mapped === undefined || mapped === null || mapped === false || mapped === "off")) {
+		delete target[key];
+	} else {
+		target[key] = mapped;
+	}
+}
+
 /**
  * Best-effort, request-local reasoning override. Only known serialized fields
  * are touched; unknown provider payloads are left intact and reported as
@@ -16,26 +25,14 @@ export function rewriteReasoningEffort(payload, effort, model) {
 	const next = { ...payload };
 
 	if (Object.hasOwn(next, "reasoning_effort")) {
-		const mapped = mappedValue(model, effort);
-		if (effort === "off") {
-			if (mapped === undefined || mapped === null || mapped === false || mapped === "off") delete next.reasoning_effort;
-			else next.reasoning_effort = mapped;
-		} else {
-			next.reasoning_effort = mapped;
-		}
+		applyEffortValue(next, "reasoning_effort", effort, model);
 		return { payload: next, applied: true, supported: true, field: "reasoning_effort" };
 	}
 
 	if (next.reasoning && typeof next.reasoning === "object" && !Array.isArray(next.reasoning)) {
 		if (Object.hasOwn(next.reasoning, "effort")) {
 			const reasoning = { ...next.reasoning };
-			const mapped = mappedValue(model, effort);
-			if (effort === "off") {
-				if (mapped === undefined || mapped === null || mapped === false || mapped === "off") delete reasoning.effort;
-				else reasoning.effort = mapped;
-			} else {
-				reasoning.effort = mapped;
-			}
+			applyEffortValue(reasoning, "effort", effort, model);
 			next.reasoning = reasoning;
 			return { payload: next, applied: true, supported: true, field: "reasoning.effort" };
 		}

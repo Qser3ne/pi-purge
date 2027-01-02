@@ -34,27 +34,47 @@ function errorText(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+function isPendingProbe(probe: any): boolean {
+	return Boolean(probe && !probe.invalid && !probe.expired && probe.verifiedAt === undefined);
+}
+
+function normalizeEffortArg(value: string | undefined): string {
+	if (!value || value === "原档" || value === "default") return "";
+	return value;
+}
+
 export default function purgeExtension(pi: ExtensionAPI) {
 	const retry = new RetryState();
-	let effort = { active: false, requested: "", applied: false, supported: false, field: "" };
+	let effort: { active: boolean; requested: string; applied: boolean; supported: boolean | null; field: string } = {
+		active: false,
+		requested: "",
+		applied: false,
+		supported: null,
+		field: "",
+	};
 
-	async function refreshStatus(ctx: any) {
+	function resetTransientState() {
+		retry.reset();
+		effort = { active: false, requested: "", applied: false, supported: null, field: "" };
+	}
+
+	async function refreshStatus(ctx: any, preloaded?: { config?: any; error?: string | null; probe?: any }) {
 		if (!ctx?.hasUI) return;
 		try {
-			const { config, error } = await effectiveConfig();
-			if (error) {
+			const loaded = preloaded?.config !== undefined ? preloaded : await effectiveConfig();
+			if (loaded.error) {
 				ctx.ui.setStatus(STATUS_KEY, "purge: error");
 				return;
 			}
+			const config = loaded.config;
 			if (!config.enabled) {
 				ctx.ui.setStatus(STATUS_KEY, "purge: off");
 				return;
 			}
-			const probe = await readProbe();
-			const pendingProbe = probe && !probe.invalid && !probe.expired && probe.verifiedAt === undefined;
+			const probe = preloaded && "probe" in preloaded ? preloaded.probe : await readProbe();
 			const bits = ["purge: on"];
 			if (config.retry.enabled) bits.push(retry.active ? `retry ${retry.attempt}` : "retry");
-			if (pendingProbe) bits.push("probe");
+			if (isPendingProbe(probe)) bits.push("probe");
 			if (effort.active && effort.supported === false && effort.requested) bits.push("effort unsupported");
 			ctx.ui.setStatus(STATUS_KEY, bits.join(" · "));
 		} catch {
@@ -63,14 +83,12 @@ export default function purgeExtension(pi: ExtensionAPI) {
 	}
 
 	pi.on("session_start", async (_event, ctx) => {
-		retry.reset();
-		effort.active = false;
+		resetTransientState();
 		await refreshStatus(ctx);
 	});
 
 	pi.on("input", async () => {
-		retry.reset();
-		effort.active = false;
+		resetTransientState();
 	});
 
 	pi.on("turn_start", async (_event, ctx) => {
@@ -78,27 +96,39 @@ export default function purgeExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("agent_settled", async (_event, ctx) => {
-		retry.reset();
-		effort.active = false;
+		resetTransientState();
 		await refreshStatus(ctx);
 	});
 
 	pi.on("context_with_system", async (event, ctx) => {
 		const { config, error } = await effectiveConfig();
-		const prompt = config.enabled ? await readPrompt() : { text: "" };
-		const probe = config.enabled ? await readProbe() : null;
-		const probeNonce =
-			probe && !probe.invalid && !probe.expired && probe.verifiedAt === undefined ? probe.nonce : "";
+		let promptText = "";
+		let probe: any = null;
+		let promptError = false;
+		if (!error && config.enabled) {
+			const [promptResult, loadedProbe] = await Promise.all([
+				readPrompt().then(
+					(value) => ({ text: value.text, error: false }),
+					() => ({ text: "", error: true }),
+				),
+				readProbe(),
+			]);
+			promptText = promptResult.text;
+			promptError = promptResult.error;
+			probe = loadedProbe;
+		}
+		const usable = !error && !promptError;
+		const probeNonce = usable && isPendingProbe(probe) ? probe.nonce : "";
 
 		let retryRequest = null;
-		if (!error && config.enabled && config.retry.enabled && retry.active) {
+		if (usable && config.enabled && config.retry.enabled && retry.active) {
 			retryRequest = retry.retryRequest(config);
 		}
 
 		const projected = applyPromptProjection({
 			messages: event.messages,
-			config: error ? { ...config, enabled: false } : config,
-			promptText: prompt.text,
+			config: usable ? config : { ...config, enabled: false },
+			promptText,
 			probeNonce,
 			retry: retryRequest,
 			model: ctx.model,
@@ -109,11 +139,12 @@ export default function purgeExtension(pi: ExtensionAPI) {
 				active: true,
 				requested: retryRequest.effort,
 				applied: false,
-				supported: false,
+				supported: null,
 				field: "",
 			};
 		} else {
 			effort.active = false;
+			effort.supported = null;
 		}
 
 		return { messages: projected.messages };
@@ -125,24 +156,29 @@ export default function purgeExtension(pi: ExtensionAPI) {
 		effort.applied = result.applied;
 		effort.supported = result.supported;
 		effort.field = result.field;
+		if (!result.supported) {
+			await refreshStatus(ctx);
+			return;
+		}
 		if (result.applied) return result.payload;
 	});
 
 	pi.on("turn_end", async (event, ctx) => {
 		const { config, error } = await effectiveConfig();
 		if (error) {
-			retry.reset();
-			effort.active = false;
-			await refreshStatus(ctx);
+			resetTransientState();
+			await refreshStatus(ctx, { config, error });
 			return;
 		}
 
+		let probe: any = null;
 		if (config.enabled) {
-			const probe = await readProbe();
-			if (probe && !probe.invalid && !probe.expired && probe.verifiedAt === undefined) {
+			probe = await readProbe();
+			if (isPendingProbe(probe)) {
 				const text = assistantText(event.message);
 				if (text.includes(`[${probe.nonce}]`) || text.includes(probe.nonce)) {
-					await verifyProbe(purgeDir(), probe.nonce);
+					const verified = await verifyProbe(purgeDir(), probe.nonce);
+					if (verified) probe = verified;
 				}
 			}
 		}
@@ -152,7 +188,7 @@ export default function purgeExtension(pi: ExtensionAPI) {
 			if (ctx.hasUI) {
 				ctx.ui.notify(`Purge 正在重试拒答（第 ${decision.attempt} 次，${decision.frame}）`, "info");
 			}
-			await refreshStatus(ctx);
+			await refreshStatus(ctx, { config, error: null, probe });
 			return {
 				entries: [
 					...(event.entries ?? []),
@@ -166,7 +202,8 @@ export default function purgeExtension(pi: ExtensionAPI) {
 			ctx.ui.notify("Purge 的重试次数已用尽，保留最后一次回答。", "warning");
 		}
 		effort.active = false;
-		await refreshStatus(ctx);
+		effort.supported = null;
+		await refreshStatus(ctx, { config, error: null, probe });
 	});
 
 	async function runDirect(args: string, ctx: any): Promise<boolean> {
@@ -184,7 +221,7 @@ export default function purgeExtension(pi: ExtensionAPI) {
 					break;
 				case "disable":
 					await setEnabled(false);
-					retry.reset();
+					resetTransientState();
 					ctx.ui.notify("Purge 已停用，设置和提示词已保留。", "info");
 					break;
 				case "position": {
@@ -220,9 +257,10 @@ export default function purgeExtension(pi: ExtensionAPI) {
 						await setRetryFlag(option, value === "on");
 						ctx.ui.notify(`${option} 已${value === "on" ? "开启" : "关闭"}。`, "info");
 					} else if (option === "effort") {
-						if (!EFFORTS.includes(value ?? "")) throw new Error("用法: /purge retry effort off|low|medium|high|max|原档");
-						await setRetryEffort(value ?? "");
-						ctx.ui.notify(`重试推理档已设为 ${value || "原档"}。`, "info");
+						const normalized = normalizeEffortArg(value);
+						if (!EFFORTS.includes(normalized)) throw new Error("用法: /purge retry effort off|low|medium|high|max|原档");
+						await setRetryEffort(normalized);
+						ctx.ui.notify(`重试推理档已设为 ${normalized || "原档"}。`, "info");
 					} else {
 						throw new Error("用法: /purge retry on|off|seed|decompose|effort");
 					}
@@ -264,11 +302,11 @@ export default function purgeExtension(pi: ExtensionAPI) {
 					break;
 				}
 				case "reset": {
-					const ok = await ctx.ui.confirm("重置 Purge？", "这会恢复默认设置并清空注入正文，但不会删除其他会话。");
+					const ok = await ctx.ui.confirm("重置 Purge？", "这会恢复默认设置与内置 DSH 默认正文，但不会删除其他会话。");
 					if (!ok) return true;
 					await resetConfig();
 					await resetPrompt();
-					retry.reset();
+					resetTransientState();
 					ctx.ui.notify("Purge 设置已重置，仍保持禁用。", "info");
 					break;
 				}
@@ -307,7 +345,7 @@ export default function purgeExtension(pi: ExtensionAPI) {
 				} else if (choice === "启用 / 停用") {
 					const { config } = await effectiveConfig();
 					await setEnabled(!config.enabled);
-					if (config.enabled) retry.reset();
+					if (config.enabled) resetTransientState();
 					ctx.ui.notify(config.enabled ? "已停用。" : "已启用，下一次模型请求生效。", "info");
 				} else if (choice === "编辑注入正文") {
 					const prompt = await readPrompt();
@@ -352,7 +390,7 @@ export default function purgeExtension(pi: ExtensionAPI) {
 					if (ok) {
 						await resetConfig();
 						await resetPrompt();
-						retry.reset();
+						resetTransientState();
 						ctx.ui.notify("Purge 已重置。", "info");
 					}
 				}
@@ -379,9 +417,16 @@ export default function purgeExtension(pi: ExtensionAPI) {
 			else if (choice.startsWith("起始续写")) await setRetryFlag("seed", !config.retry.seed);
 			else if (choice.startsWith("拆分说明")) await setRetryFlag("decompose", !config.retry.decompose);
 			else if (choice.startsWith("推理档覆盖")) {
-				const labels = { "保持原档": "", off: "off", low: "low", medium: "medium", high: "high", max: "max" };
+				const labels: Record<string, string> = {
+					"保持原档": "",
+					off: "off",
+					low: "low",
+					medium: "medium",
+					high: "high",
+					max: "max",
+				};
 				const picked = await ctx.ui.select("重试推理档", Object.keys(labels));
-				if (picked) await setRetryEffort(labels[picked]);
+				if (picked && Object.hasOwn(labels, picked)) await setRetryEffort(labels[picked]);
 			}
 			await refreshStatus(ctx);
 		}

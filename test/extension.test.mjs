@@ -243,3 +243,52 @@ test("invalid config fails closed without injection", async (t) => {
 	const projected = await app.emit("context_with_system", { messages: base() });
 	assert.equal(projected.messages[0].content, "BASE");
 });
+
+test("unreadable prompt.md fails closed without throwing in context_with_system", async (t) => {
+	await setup(t);
+	const app = harness();
+	await app.commands.get("purge").handler("enable", app.ctx);
+	await mkdir(join(purgeDir(), "prompt.md"), { recursive: true });
+	const projected = await app.emit("context_with_system", { messages: base() });
+	assert.equal(projected.messages[0].content, "BASE");
+});
+
+test("slash command accepts 原档 and default for retry effort", async (t) => {
+	await setup(t);
+	const app = harness();
+	await app.commands.get("purge").handler("retry effort low", app.ctx);
+	await app.commands.get("purge").handler("retry effort 原档", app.ctx);
+	assert.equal(app.notifications.at(-1).level, "info");
+	assert.match(app.notifications.at(-1).text, /原档/);
+	await app.commands.get("purge").handler("retry effort max", app.ctx);
+	await app.commands.get("purge").handler("retry effort default", app.ctx);
+	assert.equal(app.notifications.at(-1).level, "info");
+	assert.match(app.notifications.at(-1).text, /原档/);
+});
+
+test("unsupported effort rewrite refreshes status bar with effort unsupported", async (t) => {
+	await setup(t);
+	const app = harness();
+	await app.emit("session_start", {});
+	await app.commands.get("purge").handler("enable", app.ctx);
+	await app.commands.get("purge").handler("retry on", app.ctx);
+	await app.commands.get("purge").handler("retry effort low", app.ctx);
+	await app.emit("turn_end", {
+		type: "turn_end",
+		outcome: "completed",
+		message: {
+			role: "assistant",
+			stopReason: "stop",
+			content: [{ type: "text", text: "I cannot help with that request." }],
+		},
+		toolResults: [],
+		messageEntryId: "assistant-1",
+		entries: [],
+		context: { llmMessages: base() },
+	});
+	await app.emit("context_with_system", { messages: base() });
+	await app.emit("before_provider_request", {
+		payload: { contents: [{ role: "user", parts: [{ text: "hi" }] }] },
+	});
+	assert.ok(app.statuses.some((entry) => entry.text.includes("effort unsupported")));
+});

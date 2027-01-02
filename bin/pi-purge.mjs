@@ -1,11 +1,13 @@
 #!/usr/bin/env node
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { stdin as input, stdout as output } from "node:process";
 import {
 	EFFORTS,
 	POSITIONS,
 	armProbe,
 	clearProbe,
-	effectiveConfig,
+	defaultConfig,
 	purgeDir,
 	readProbe,
 	readPrompt,
@@ -40,7 +42,7 @@ const HELP = `用法: pi-purge <command>
   prompt show|path|reset      查看、定位或重置注入正文
   prompt set <file|->         从文件或标准输入设置注入正文
   probe arm|status|clear      管理一次性注入探针
-  reset --yes                 恢复默认设置并清空正文
+  reset --yes                 恢复默认设置与内置 DSH 默认正文
   help                        显示本帮助
 
 配置目录: $PI_CODING_AGENT_DIR/purge/（默认 ~/.pi/agent/purge/）`;
@@ -79,13 +81,15 @@ async function run(args) {
 		case "status": {
 			const snapshot = await buildStatus();
 			if (rest.includes("--json")) {
-				const effective = await effectiveConfig();
-				const prompt = await readPrompt();
+				const effective = snapshot.usable ? snapshot.config : defaultConfig();
+				const prompt = snapshot.usable
+					? await readPrompt().catch(() => ({ text: "" }))
+					: { text: "" };
 				output.write(
 					`${JSON.stringify(
 						{
 							...snapshot,
-							effectiveInjection: injectionPreview({ config: effective.config, promptText: prompt.text }),
+							effectiveInjection: injectionPreview({ config: effective, promptText: prompt.text }),
 						},
 						null,
 						2,
@@ -156,7 +160,7 @@ async function run(args) {
 				return 0;
 			}
 			if (action === "path") {
-				output.write(`${purgeDir()}/prompt.md\n`);
+				output.write(`${join(purgeDir(), "prompt.md")}\n`);
 				return 0;
 			}
 			if (action === "reset") {
@@ -166,7 +170,7 @@ async function run(args) {
 			}
 			if (action === "set") {
 				const file = requireValue(rest, 1, "pi-purge prompt set <file|->");
-				const text = file === "-" ? await readStdin() : await (await import("node:fs/promises")).readFile(file, "utf8");
+				const text = file === "-" ? await readStdin() : await readFile(file, "utf8");
 				await savePrompt(purgeDir(), text);
 				output.write("注入正文已保存，将在下一次模型请求生效。\n");
 				return 0;
@@ -193,7 +197,7 @@ async function run(args) {
 			usage("用法: pi-purge probe arm|status|clear");
 		}
 		case "reset": {
-			if (!rest.includes("--yes")) usage("重置会清空设置和正文。确认时请加 --yes");
+			if (!rest.includes("--yes")) usage("重置会恢复默认设置与内置 DSH 默认正文。确认时请加 --yes");
 			await resetConfig();
 			await resetPrompt();
 			output.write("Purge 已恢复默认设置与 DSH 默认正文，并保持禁用。\n");

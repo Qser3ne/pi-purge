@@ -1,5 +1,5 @@
 import { refusalDecision } from "./refusal.mjs";
-import { buildRetryFrames, isSeedableUserMessage } from "./prompt.mjs";
+import { buildRetryFrames, hasToolHistory, isSeedableUserMessage } from "./prompt.mjs";
 
 export function assistantText(message) {
 	if (!message || message.role !== "assistant") return "";
@@ -54,12 +54,14 @@ export class RetryState {
 	decide(event, config) {
 		if (!config?.enabled || !config?.retry?.enabled) {
 			this.activeFrame = null;
+			this.exhausted = false;
 			this.last = { outcome: "disabled" };
 			this.attempt = 0;
 			return { retry: false, reason: "disabled" };
 		}
 		if (event.outcome !== "completed") {
 			this.activeFrame = null;
+			this.exhausted = false;
 			this.attempt = 0;
 			this.last = { outcome: "interrupted", reason: event.outcome };
 			return { retry: false, reason: event.outcome };
@@ -71,33 +73,27 @@ export class RetryState {
 		}
 		if (message.stopReason === "error" || message.stopReason === "aborted") {
 			this.activeFrame = null;
+			this.exhausted = false;
 			this.attempt = 0;
 			this.last = { outcome: "interrupted", reason: message.stopReason };
 			return { retry: false, reason: message.stopReason };
 		}
 		if (hasToolCalls(message) || (event.toolResults?.length ?? 0) > 0 || message.stopReason === "toolUse") {
 			this.activeFrame = null;
+			this.exhausted = false;
 			this.attempt = 0;
 			this.last = { outcome: "tool_activity" };
 			return { retry: false, reason: "tool_activity" };
 		}
 
 		const llmMessages = event.context?.llmMessages ?? [];
-		const toolHistory = llmMessages.some((item) => {
-			if (!item || item.role === "system") return false;
-			if (item.role === "tool" || item.role === "toolResult" || item.role === "tool_result") return true;
-			return (
-				Array.isArray(item.content) &&
-				item.content.some((part) =>
-					part && ["toolCall", "toolResult", "tool-call", "tool-result", "tool_call", "tool_result"].includes(part.type),
-				)
-			);
-		});
+		const toolHistory = hasToolHistory(llmMessages);
 		const seedable = seedableTail(llmMessages);
 		const text = assistantText(message);
 		const decision = refusalDecision(text, { toolHistory });
 		if (!decision.refused) {
 			this.activeFrame = null;
+			this.exhausted = false;
 			if (this.attempt > 0) this.last = { outcome: "continued", attempts: this.attempt };
 			else if (!this.last) this.last = { outcome: "no_refusal" };
 			this.attempt = 0;
@@ -105,6 +101,7 @@ export class RetryState {
 		}
 
 		if (this.attempt === 0) {
+			this.exhausted = false;
 			this.frames = buildRetryFrames({
 				seed: config.retry.seed === true,
 				decompose: config.retry.decompose === true,

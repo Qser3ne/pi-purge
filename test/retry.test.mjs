@@ -47,6 +47,10 @@ test("walks the configured ladder, then exhausts", () => {
 	assert.equal(fifth.retry, false);
 	assert.equal(fifth.exhausted, true);
 	assert.equal(state.exhausted, true);
+
+	const recovered = state.decide(event("Here is the complete implementation."), cfg);
+	assert.equal(recovered.retry, false);
+	assert.equal(state.exhausted, false);
 });
 
 test("successful response resets the ladder and clears the active frame", () => {

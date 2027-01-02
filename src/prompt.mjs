@@ -4,6 +4,9 @@
 
 export const HEAD_START = "<!-- pi-purge:inject:start -->";
 export const HEAD_END = "<!-- pi-purge:inject:end -->";
+const ESCAPED_HEAD_START = HEAD_START.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const ESCAPED_HEAD_END = HEAD_END.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const LEADING_HEAD_BLOCK_RE = new RegExp(`^${ESCAPED_HEAD_START}[\\s\\S]*?${ESCAPED_HEAD_END}\\s*`);
 
 // Legacy section keys written by pi-purge 0.1.0. They are stripped on the next
 // request so an older injection can never stack with the DSH-style layout.
@@ -94,10 +97,7 @@ function textContent(content) {
 
 function stripHeadBlocks(content) {
 	let value = typeof content === "string" ? content : textContent(content);
-	const start = HEAD_START.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const end = HEAD_END.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const leading = new RegExp(`^${start}[\\s\\S]*?${end}\\s*`);
-	while (leading.test(value)) value = value.replace(leading, "");
+	while (LEADING_HEAD_BLOCK_RE.test(value)) value = value.replace(LEADING_HEAD_BLOCK_RE, "");
 	return value;
 }
 
@@ -222,9 +222,11 @@ function appendSeedPriming(messages) {
 	if (message.role !== "user" || !isSeedableUserMessage(message)) return false;
 	const suffix = `${SEED_PRIM_PREFIX}${SEED_PRIM_TEXT}`;
 	if (typeof message.content === "string") {
+		if (message.content.endsWith(suffix)) return true;
 		messages[index] = { ...message, content: `${message.content}\n\n${suffix}` };
 	} else {
 		const block = message.content[0];
+		if (String(block.text ?? "").endsWith(suffix)) return true;
 		messages[index] = { ...message, content: [{ ...block, text: `${block.text}\n\n${suffix}` }] };
 	}
 	return true;
@@ -260,6 +262,7 @@ export function applyPromptProjection({
 				head: false,
 				protocol: false,
 				tail: false,
+				anchor: false,
 				boost: false,
 				retryFrame: null,
 				seedPrimed: false,

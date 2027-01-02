@@ -68,6 +68,7 @@ test("disabled projection leaves the transcript untouched", () => {
 	const result = applyPromptProjection({ messages, config: defaultConfig(), promptText: "x" });
 	assert.equal(result.messages, messages);
 	assert.equal(result.meta.injected, false);
+	assert.equal(result.meta.anchor, false);
 });
 
 test("head layout is DSH main -> protocol -> boost -> Pi native prompt, with tools untouched", () => {
@@ -232,6 +233,16 @@ test("seed priming follows DSH: append to the last user message and keep RETRY_N
 		{ type: "text", text: "part one" },
 		{ type: "text", text: "part two" },
 	]);
+
+	// Reapplying seed projection to already-primed messages stays idempotent.
+	const reapplied = applyPromptProjection({
+		messages: result.messages,
+		config: config({ injection: { boost: false, protocol: false } }),
+		promptText: "",
+		retry: { frame: "seed", stripTools: false, effort: "", hasToolHistory: false },
+	});
+	assert.equal(reapplied.meta.seedPrimed, true);
+	assert.equal(reapplied.messages[1].content, result.messages[1].content);
 });
 
 function basesystem() {

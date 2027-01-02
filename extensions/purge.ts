@@ -27,6 +27,7 @@ import {
 import { applyPromptProjection, injectionPreview } from "../src/prompt.mjs";
 import { assistantText, RetryState } from "../src/retry.mjs";
 import { rewriteReasoningEffort } from "../src/provider.mjs";
+import { PurgeDashboardComponent, buildFallbackMenuOptions } from "../src/tui.mjs";
 
 const STATUS_KEY = "purge";
 
@@ -321,77 +322,179 @@ export default function purgeExtension(pi: ExtensionAPI) {
 		}
 	}
 
-	async function openMenu(ctx: any) {
-		const back = "返回";
+	async function openDashboard(ctx: any) {
+		let selectedId = "enabled";
+		let notice: { text: string; level: "info" | "success" | "error" } | null = null;
+
 		for (;;) {
-			const choice = await ctx.ui.select("Purge", [
-				"状态与生效设置",
-				"启用 / 停用",
-				"编辑注入正文",
-				"查看实际注入",
-				"注入位置",
-				"能力选用协议开关",
-				"强化段开关",
-				"拒答重试设置",
-				"探针",
-				"重置注入正文",
-				"重置全部设置",
-				back,
-			]);
-			if (!choice || choice === back) return;
+			const snapshot = await buildStatus();
+			const result = await ctx.ui.custom(
+				(tui: any, theme: any, keybindings: any, done: (value: any) => void) =>
+					new PurgeDashboardComponent({
+						tui,
+						theme,
+						keybindings,
+						done,
+						initialSnapshot: snapshot,
+						initialSelectedId: selectedId,
+						initialNotice: notice,
+						actions: {
+							loadSnapshot: () => buildStatus(),
+							setEnabled: async (next: boolean) => {
+								await setEnabled(next);
+								if (!next) resetTransientState();
+							},
+							setPosition: (next: string) => setInjectionPosition(next),
+							setProtocol: (next: boolean) => setProtocol(next),
+							setBoost: (next: boolean) => setBoost(next),
+							setRetryEnabled: (next: boolean) => setRetryEnabled(next),
+							setRetryFlag: (name: string, next: boolean) => setRetryFlag(name, next),
+							setRetryEffort: (next: string) => setRetryEffort(next),
+							armProbe: () => armProbe(),
+							clearProbe: () => clearProbe(),
+							resetPrompt: () => resetPrompt(),
+							resetAll: async () => {
+								await resetConfig();
+								await resetPrompt();
+								resetTransientState();
+							},
+							onUpdated: (nextSnapshot: any) =>
+								refreshStatus(ctx, {
+									config: nextSnapshot.config,
+									error: nextSnapshot.usable ? null : nextSnapshot.errors[0] ?? "error",
+									probe: nextSnapshot.probe,
+								}),
+						},
+					}),
+				{
+					overlay: true,
+					overlayOptions: {
+						anchor: "center",
+						width: 72,
+						minWidth: 48,
+						maxHeight: "88%",
+					},
+				},
+			);
+
+			if (!result || result.action === "close") {
+				await refreshStatus(ctx);
+				return;
+			}
+			selectedId = result.selectedId ?? selectedId;
+			notice = null;
+
 			try {
-				if (choice === "状态与生效设置") {
-					ctx.ui.notify(formatStatus(await buildStatus()), "info");
-				} else if (choice === "启用 / 停用") {
-					const { config } = await effectiveConfig();
-					await setEnabled(!config.enabled);
-					if (config.enabled) resetTransientState();
-					ctx.ui.notify(config.enabled ? "已停用。" : "已启用，下一次模型请求生效。", "info");
-				} else if (choice === "编辑注入正文") {
+				if (result.action === "editPrompt") {
 					const prompt = await readPrompt();
-					const edited = await ctx.ui.editor(`编辑注入正文（${prompt.source === "override" ? "自定义" : "默认"}）`, prompt.text);
+					const edited = await ctx.ui.editor(
+						`编辑注入正文（${prompt.source === "override" ? "自定义" : "DSH 默认"}）`,
+						prompt.text,
+					);
 					if (edited !== undefined) {
 						await savePrompt(purgeDir(), edited);
-						ctx.ui.notify("注入正文已保存。", "info");
+						notice = { text: "注入正文已保存，将在下一次模型请求生效", level: "success" };
 					}
-				} else if (choice === "查看实际注入") {
+				} else if (result.action === "preview") {
 					const { config } = await effectiveConfig();
 					const prompt = await readPrompt();
 					await ctx.ui.editor(
 						"实际注入预览（关闭即可，不会保存）",
 						injectionPreview({ config, promptText: prompt.text }),
 					);
-				} else if (choice === "注入位置") {
-					const value = await ctx.ui.select("注入位置", [...POSITIONS]);
-					if (value) {
-						await setInjectionPosition(value);
-						ctx.ui.notify(`注入位置已设为 ${value}。`, "info");
+				}
+			} catch (error) {
+				notice = { text: `操作失败: ${errorText(error)}`, level: "error" };
+			}
+		}
+	}
+
+	async function openSelectMenu(ctx: any) {
+		for (;;) {
+			const snapshot = await buildStatus();
+			const options = buildFallbackMenuOptions(snapshot);
+			const picked = await ctx.ui.select(
+				"Purge",
+				options.map((item) => item.label),
+			);
+			const matched = options.find((item) => item.label === picked);
+			if (!matched || matched.id === "back") return;
+			try {
+				switch (matched.id) {
+					case "status":
+						ctx.ui.notify(formatStatus(snapshot), "info");
+						break;
+					case "enabled": {
+						const next = !snapshot.config.enabled;
+						await setEnabled(next);
+						if (!next) resetTransientState();
+						ctx.ui.notify(next ? "已启用，下一次模型请求生效。" : "已停用。", "info");
+						break;
 					}
-				} else if (choice === "强化段开关") {
-					const { config } = await effectiveConfig();
-					await setBoost(!config.injection.boost);
-					ctx.ui.notify(`强化段已${config.injection.boost ? "关闭" : "开启"}。`, "info");
-				} else if (choice === "能力选用协议开关") {
-					const { config } = await effectiveConfig();
-					await setProtocol(config.injection.protocol === false);
-					ctx.ui.notify(`能力选用协议已${config.injection.protocol === false ? "开启" : "关闭"}。`, "info");
-				} else if (choice === "拒答重试设置") {
-					await openRetryMenu(ctx);
-				} else if (choice === "探针") {
-					await openProbeMenu(ctx);
-				} else if (choice === "重置注入正文") {
-					const ok = await ctx.ui.confirm("重置注入正文？", "自定义正文会被移除，恢复内置 DSH 默认正文。");
-					if (ok) {
-						await resetPrompt();
-						ctx.ui.notify("注入正文已重置。", "info");
+					case "promptEdit": {
+						const prompt = await readPrompt();
+						const edited = await ctx.ui.editor(
+							`编辑注入正文（${prompt.source === "override" ? "自定义" : "DSH 默认"}）`,
+							prompt.text,
+						);
+						if (edited !== undefined) {
+							await savePrompt(purgeDir(), edited);
+							ctx.ui.notify("注入正文已保存。", "info");
+						}
+						break;
 					}
-				} else if (choice === "重置全部设置") {
-					const ok = await ctx.ui.confirm("重置全部设置？", "设置和注入正文都会重置，Purge 保持禁用。");
-					if (ok) {
-						await resetConfig();
-						await resetPrompt();
-						resetTransientState();
-						ctx.ui.notify("Purge 已重置。", "info");
+					case "promptPreview": {
+						const { config } = await effectiveConfig();
+						const prompt = await readPrompt();
+						await ctx.ui.editor(
+							"实际注入预览（关闭即可，不会保存）",
+							injectionPreview({ config, promptText: prompt.text }),
+						);
+						break;
+					}
+					case "position": {
+						const value = await ctx.ui.select("注入位置", [...POSITIONS]);
+						if (value) {
+							await setInjectionPosition(value);
+							ctx.ui.notify(`注入位置已设为 ${value}。`, "info");
+						}
+						break;
+					}
+					case "boost": {
+						const next = !snapshot.config.injection.boost;
+						await setBoost(next);
+						ctx.ui.notify(`强化段已${next ? "开启" : "关闭"}。`, "info");
+						break;
+					}
+					case "protocol": {
+						const next = snapshot.config.injection.protocol === false;
+						await setProtocol(next);
+						ctx.ui.notify(`能力选用协议已${next ? "开启" : "关闭"}。`, "info");
+						break;
+					}
+					case "retryMenu":
+						await openRetryMenu(ctx);
+						break;
+					case "probeMenu":
+						await openProbeMenu(ctx);
+						break;
+					case "resetPrompt": {
+						const ok = await ctx.ui.confirm("重置注入正文？", "自定义正文会被移除，恢复内置 DSH 默认正文。");
+						if (ok) {
+							await resetPrompt();
+							ctx.ui.notify("注入正文已重置。", "info");
+						}
+						break;
+					}
+					case "resetAll": {
+						const ok = await ctx.ui.confirm("重置全部设置？", "设置与注入正文都会恢复默认，Purge 保持禁用。");
+						if (ok) {
+							await resetConfig();
+							await resetPrompt();
+							resetTransientState();
+							ctx.ui.notify("Purge 已重置。", "info");
+						}
+						break;
 					}
 				}
 				await refreshStatus(ctx);
@@ -399,6 +502,14 @@ export default function purgeExtension(pi: ExtensionAPI) {
 				ctx.ui.notify(`Purge 操作失败: ${errorText(error)}`, "error");
 			}
 		}
+	}
+
+	async function openMenu(ctx: any) {
+		if (ctx?.mode === "tui" && typeof ctx.ui?.custom === "function") {
+			await openDashboard(ctx);
+			return;
+		}
+		await openSelectMenu(ctx);
 	}
 
 	async function openRetryMenu(ctx: any) {

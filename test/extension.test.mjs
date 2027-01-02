@@ -292,3 +292,51 @@ test("unsupported effort rewrite refreshes status bar with effort unsupported", 
 	});
 	assert.ok(app.statuses.some((entry) => entry.text.includes("effort unsupported")));
 });
+
+test("TUI mode opens custom overlay dashboard and returns to same row after editing prompt", async (t) => {
+	await setup(t);
+	const app = harness();
+	const customCalls = [];
+	app.ctx.mode = "tui";
+	app.ctx.ui.editor = async () => "EDITED FROM OVERLAY";
+	app.ctx.ui.custom = async (factory, options) => {
+		customCalls.push(options);
+		return await new Promise((resolve) => {
+			const component = factory(
+				{ terminal: { rows: 32 }, requestRender() {} },
+				{ fg: (_c, s) => s, bold: (s) => s },
+				null,
+				resolve,
+			);
+			const lines = component.render(72);
+			assert.ok(lines.some((line) => line.includes("Purge 管理台")));
+			if (customCalls.length === 1) {
+				component.handleInput("e");
+			} else {
+				assert.equal(component.currentItem().id, "promptEdit");
+				assert.match(component.notice?.text ?? "", /已保存/);
+				component.handleInput("\x1b");
+			}
+		});
+	};
+
+	await app.commands.get("purge").handler("", app.ctx);
+	assert.equal(customCalls.length, 2);
+	assert.equal(customCalls[0].overlay, true);
+});
+
+test("non-TUI mode falls back to select menu with live state labels", async (t) => {
+	await setup(t);
+	const app = harness();
+	app.ctx.mode = "rpc";
+	const seenOptions = [];
+	app.ctx.ui.select = async (_title, options) => {
+		seenOptions.push(options);
+		if (seenOptions.length === 1) return options.find((item) => item.startsWith("总开关:"));
+		return "返回";
+	};
+	await app.commands.get("purge").handler("", app.ctx);
+	assert.equal(seenOptions.length, 2);
+	assert.ok(seenOptions[0].includes("总开关: 关闭"));
+	assert.ok(seenOptions[1].includes("总开关: 开启"));
+});

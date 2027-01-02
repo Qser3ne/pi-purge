@@ -1,10 +1,21 @@
 # Third-party notices
 
-`src/refusal.mjs` adapts refusal matching and delivery checks from
-[dsh-purge Community](https://github.com/kingcharleslzy-ai/dsh-purge) 1.9.13
-(`lib/refusal-retry.js` and `lib/refusal-shapes.js`). The seed skeleton text is
-also taken from that project. No upstream default prompt body or boost text is
-bundled.
+`pi-purge` adapts and bundles material from
+[dsh-purge Community](https://github.com/kingcharleslzy-ai/dsh-purge) 1.9.13:
+
+- `assets/prompt-inject.md` is a verbatim copy of the upstream default
+  `prompt-inject.md` seed prompt (33,390 characters, SHA-256
+  `3d0fd89d569fcc1c341066c8b88adadbd72c53574de66ddcc0374d14f998d58d`).
+- `src/prompt.mjs` adapts the capability-selection protocol, boost block,
+  tail anchor, retry frames and seed continuation text. The capability
+  protocol's skill-loading sentence is adapted to Pi's native `read` tool;
+  the other DSH-owned wording and layer order follow upstream.
+- `src/retry.mjs` and `src/refusal.mjs` adapt refusal matching, delivery
+  checks, the retry ladder and the single-text-body seed check.
+
+Pi-native agent prompt sections, tool definitions and tool declarations are
+not taken from the upstream project. All adapted upstream material is used
+under the MIT License below.
 
 The upstream project is licensed under the MIT License:
 

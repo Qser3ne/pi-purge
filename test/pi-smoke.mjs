@@ -5,10 +5,12 @@
  */
 import assert from "node:assert/strict";
 import http from "node:http";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
+import { RETRY_FRAMES } from "../src/prompt.mjs";
 
 const requests = [];
 const server = http.createServer(async (req, res) => {
@@ -71,7 +73,7 @@ try {
 		JSON.stringify({
 			version: 1,
 			enabled: true,
-			injection: { position: "head", boost: true },
+			injection: { position: "head", boost: true, protocol: true },
 			retry: { enabled: true, seed: false, decompose: false, effort: "off" },
 		}),
 	);
@@ -98,7 +100,12 @@ try {
 		"--no-approve",
 		"--offline",
 	];
-	const child = spawn("pi", args, {
+	const launcher = [process.env.PI_LAUNCHER, join(homedir(), ".pi", "agent", "bin", "pi-launcher.js")].find(
+		(candidate) => candidate && existsSync(candidate),
+	);
+	const command = launcher ? process.execPath : "pi";
+	const commandArgs = launcher ? [launcher, ...args] : args;
+	const child = spawn(command, commandArgs, {
 		cwd: process.cwd(),
 		env: { ...process.env, PI_CODING_AGENT_DIR: agent },
 		stdio: ["ignore", "pipe", "pipe"],
@@ -115,14 +122,34 @@ try {
 	const systemText = (request) =>
 		(request.body.messages ?? [])
 			.filter((message) => message.role === "system")
-			.map((message) => String(message.content))
-			.join("\n");
+			.map((message) => String(message.content ?? ""))
+			.filter(Boolean)
+			.join("\n\n");
 
-	assert.match(systemText(first), /SMOKE RULE/);
-	assert.doesNotMatch(systemText(first), /pi_purge_retry/);
+	const firstSystem = systemText(first);
+	assert.ok(firstSystem.startsWith("SMOKE RULE\n\n## Capability selection by task (mandatory)"));
+	assert.ok(firstSystem.includes('<boost> scope="system" priority="override">'));
+	const mainAt = firstSystem.indexOf("SMOKE RULE");
+	const protocolAt = firstSystem.indexOf("## Capability selection by task (mandatory)");
+	const boostAt = firstSystem.indexOf('<boost> scope="system" priority="override">');
+	const nativeAt = firstSystem.indexOf("You are a coding assistant running inside pi, a coding agent harness.");
+	const toolsAt = firstSystem.indexOf("<tools>\n- ");
+	assert.ok(mainAt >= 0 && mainAt < protocolAt && protocolAt < boostAt && boostAt < nativeAt && nativeAt < toolsAt);
+	assert.match(firstSystem, /<model>/);
+	assert.match(firstSystem, /<rules>/);
+	assert.match(firstSystem, /<cwd>/);
+	assert.doesNotMatch(firstSystem, /Writing code for run_code/);
+	assert.doesNotMatch(firstSystem, /<dsh_boost/);
 	assert.ok(Array.isArray(first.body.tools) && first.body.tools.length > 0);
-	assert.match(systemText(second), /SMOKE RULE/);
-	assert.match(systemText(second), /pi_purge_retry/);
+	const firstToolNames = first.body.tools.map((tool) => tool.function?.name ?? tool.name);
+	assert.ok(firstToolNames.includes("read"));
+	assert.ok(firstToolNames.includes("bash"));
+	assert.equal(firstToolNames.includes("run_code"), false);
+	assert.equal(firstToolNames.includes("skill"), false);
+	const secondSystem = systemText(second);
+	assert.match(secondSystem, /SMOKE RULE/);
+	assert.ok(secondSystem.endsWith(RETRY_FRAMES.nudge));
+	assert.doesNotMatch(secondSystem, /pi_purge_retry/);
 	assert.equal(Array.isArray(second.body.tools) ? second.body.tools.length : 0, 0);
 	assert.equal(JSON.stringify(second.body.messages).includes("I cannot help with that request"), false);
 	process.stdout.write("Pi integration smoke test passed.\n");

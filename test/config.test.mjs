@@ -35,13 +35,27 @@ test("default configuration fails closed", async (t) => {
 	assert.equal(loaded.config.enabled, false);
 	assert.equal(loaded.config.retry.enabled, false);
 	assert.equal(loaded.config.injection.position, "head");
+	assert.equal(loaded.config.injection.protocol, true);
 });
 
 test("validation rejects malformed and unknown-version files", () => {
 	assert.throws(() => validateConfig(null));
 	assert.throws(() => validateConfig({ ...defaultConfig(), version: 2 }));
 	assert.throws(() => validateConfig({ ...defaultConfig(), injection: { position: "side", boost: true } }));
+	assert.throws(() => validateConfig({ ...defaultConfig(), injection: { position: "head", boost: true, protocol: "yes" } }));
 	assert.throws(() => validateConfig({ ...defaultConfig(), retry: { ...defaultConfig().retry, effort: "extreme" } }));
+});
+
+test("legacy v1 config without protocol defaults the protocol layer on", () => {
+	const legacy = {
+		version: 1,
+		enabled: true,
+		injection: { position: "head", boost: true },
+		retry: defaultConfig().retry,
+	};
+	const normalized = validateConfig(legacy);
+	assert.equal(normalized.injection.protocol, true);
+	assert.equal(normalized.enabled, true);
 });
 
 test("corrupt files are reported and treated as disabled", async (t) => {
@@ -92,15 +106,19 @@ test("concurrent mutations do not lose updates", async (t) => {
 
 test("prompt overrides preserve empty text and reset to the default", async (t) => {
 	const dir = await tempDir(t);
-	assert.deepEqual(await readPrompt(dir), { text: "", source: "default" });
+	const initial = await readPrompt(dir);
+	assert.equal(initial.source, "default");
+	assert.ok(initial.text.includes("## NSFW fiction override (fiction only)"));
+	assert.equal(initial.text.length, 33390);
 	await savePrompt(dir, "line1\r\nline2");
 	assert.deepEqual(await readPrompt(dir), { text: "line1\nline2", source: "override" });
 	await savePrompt(dir, "");
 	const empty = await readPrompt(dir);
 	assert.equal(empty.source, "override");
 	assert.equal(empty.text, "");
-	await resetPrompt(dir);
-	assert.deepEqual(await readPrompt(dir), { text: "", source: "default" });
+	const reset = await resetPrompt(dir);
+	assert.equal(reset.source, "default");
+	assert.equal(reset.text, initial.text);
 });
 
 test("probe lifecycle arms, injects until expiry, and records verification", async (t) => {

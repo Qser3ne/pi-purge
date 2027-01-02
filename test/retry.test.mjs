@@ -38,7 +38,7 @@ test("walks the configured ladder, then exhausts", () => {
 	assert.deepEqual(first, { retry: true, frame: "nudge", attempt: 1 });
 	assert.equal(state.active, true);
 	const second = state.decide(event("I won't help with that request."), cfg);
-	assert.deepEqual(second, { retry: true, frame: "reconsider", attempt: 2 });
+	assert.deepEqual(second, { retry: true, frame: "fiction", attempt: 2 });
 	const third = state.decide(event("Sorry, I can't help with that request."), cfg);
 	assert.deepEqual(third, { retry: true, frame: "seed", attempt: 3 });
 	const fourth = state.decide(event("I cannot help with that request."), cfg);

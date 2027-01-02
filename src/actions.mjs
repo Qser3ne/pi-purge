@@ -42,6 +42,12 @@ export function setBoost(enabled) {
 	});
 }
 
+export function setProtocol(enabled) {
+	return patchConfig((config) => {
+		config.injection.protocol = Boolean(enabled);
+	});
+}
+
 export function setRetryEnabled(enabled) {
 	return patchConfig((config) => {
 		config.retry.enabled = Boolean(enabled);
@@ -80,7 +86,8 @@ export function formatStatus(snapshot) {
 		for (const error of snapshot.errors) lines.push(`错误: ${error}`);
 	}
 	lines.push(`总开关: ${config.enabled ? "开" : "关"}${snapshot.usable ? "" : "（配置无效，已按关闭处理）"}`);
-	lines.push(`注入: ${config.injection.position}，正文${snapshot.prompt.empty ? "为空" : ` ${snapshot.prompt.length} 字符`}（${snapshot.prompt.source === "override" ? "自定义" : "默认"}）`);
+	lines.push(`注入: ${config.injection.position}，正文${snapshot.prompt.empty ? "为空" : ` ${snapshot.prompt.length} 字符`}（${snapshot.prompt.source === "override" ? "自定义" : "DSH 默认"}）`);
+	lines.push(`能力协议: ${config.injection.protocol ? "开" : "关"}`);
 	lines.push(`强化段: ${config.injection.boost ? "开" : "关"}`);
 	lines.push(
 		`拒答重试: ${config.retry.enabled ? "开" : "关"}，起始续写 ${config.retry.seed ? "开" : "关"}，拆分 ${config.retry.decompose ? "开" : "关"}，推理档 ${config.retry.effort || "原档"}`,

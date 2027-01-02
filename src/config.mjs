@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { promises as fs } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 export const CONFIG_VERSION = 1;
 export const POSITIONS = Object.freeze(["head", "tail", "both"]);
@@ -11,7 +12,7 @@ export const PROBE_TTL_MS = 30 * 60 * 1000;
 export const DEFAULT_CONFIG = Object.freeze({
 	version: CONFIG_VERSION,
 	enabled: false,
-	injection: Object.freeze({ position: "head", boost: true }),
+	injection: Object.freeze({ position: "head", boost: true, protocol: true }),
 	retry: Object.freeze({ enabled: false, seed: true, decompose: true, effort: "" }),
 });
 
@@ -29,6 +30,10 @@ export function agentDir() {
 
 export function purgeDir(agent = agentDir()) {
 	return join(resolve(agent), "purge");
+}
+
+export function defaultPromptPath() {
+	return fileURLToPath(new URL("../assets/prompt-inject.md", import.meta.url));
 }
 
 function files(dir) {
@@ -70,6 +75,8 @@ export function validateConfig(value) {
 		throw new ConfigError(`injection.position 只能是 ${POSITIONS.join(" / ")}`);
 	}
 	assertBoolean(injection.boost, "injection.boost");
+	const protocol = injection.protocol === undefined ? true : injection.protocol;
+	assertBoolean(protocol, "injection.protocol");
 	if (!retry || typeof retry !== "object" || Array.isArray(retry)) {
 		throw new ConfigError("retry 必须是一个对象");
 	}
@@ -82,7 +89,7 @@ export function validateConfig(value) {
 	return {
 		version: CONFIG_VERSION,
 		enabled: value.enabled,
-		injection: { position: injection.position, boost: injection.boost },
+		injection: { position: injection.position, boost: injection.boost, protocol },
 		retry: {
 			enabled: retry.enabled,
 			seed: retry.seed,
@@ -199,7 +206,10 @@ export async function readPrompt(dir = purgeDir()) {
 		const text = (await fs.readFile(file, "utf8")).replace(/\r\n?/g, "\n");
 		return { text, source: "override" };
 	} catch (error) {
-		if (error?.code === "ENOENT") return { text: "", source: "default" };
+		if (error?.code === "ENOENT") {
+			const text = (await fs.readFile(defaultPromptPath(), "utf8")).replace(/\r\n?/g, "\n");
+			return { text, source: "default" };
+		}
 		throw error;
 	}
 }
@@ -217,7 +227,7 @@ export async function resetPrompt(dir = purgeDir()) {
 	await withConfigLock(dir, async (f) => {
 		await fs.rm(f.prompt, { force: true });
 	});
-	return { text: "", source: "default" };
+	return readPrompt(dir);
 }
 
 function normalizeProbe(value) {

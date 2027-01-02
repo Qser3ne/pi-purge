@@ -19,6 +19,7 @@ import {
 	setBoost,
 	setEnabled,
 	setInjectionPosition,
+	setProtocol,
 	setRetryEffort,
 	setRetryEnabled,
 	setRetryFlag,
@@ -31,6 +32,7 @@ const HELP = `用法: pi-purge <command>
   enable | disable            切换注入总开关
   position head|tail|both     设置正文注入位置
   boost on|off                切换强化段
+  protocol on|off             切换能力选用协议
   retry on|off                切换拒答重试
   retry seed on|off           切换起始续写
   retry decompose on|off      切换拆分说明
@@ -116,6 +118,14 @@ async function run(args) {
 			output.write(`强化段已${value === "on" ? "开启" : "关闭"}。\n`);
 			return 0;
 		}
+
+		case "protocol": {
+			const value = requireValue(rest, 0, "pi-purge protocol on|off");
+			if (value !== "on" && value !== "off") usage("用法: pi-purge protocol on|off");
+			await setProtocol(value === "on");
+			output.write(`能力选用协议已${value === "on" ? "开启" : "关闭"}。\n`);
+			return 0;
+		}
 		case "retry": {
 			const option = requireValue(rest, 0, "pi-purge retry on|off|seed|decompose|effort");
 			if (option === "on" || option === "off") {
@@ -151,7 +161,7 @@ async function run(args) {
 			}
 			if (action === "reset") {
 				await resetPrompt();
-				output.write("注入正文已重置为空。\n");
+				output.write("注入正文已恢复为 DSH 默认正文。\n");
 				return 0;
 			}
 			if (action === "set") {
@@ -186,7 +196,7 @@ async function run(args) {
 			if (!rest.includes("--yes")) usage("重置会清空设置和正文。确认时请加 --yes");
 			await resetConfig();
 			await resetPrompt();
-			output.write("Purge 已恢复默认设置并保持禁用。\n");
+			output.write("Purge 已恢复默认设置与 DSH 默认正文，并保持禁用。\n");
 			return 0;
 		}
 		default:

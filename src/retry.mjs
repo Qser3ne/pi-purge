@@ -1,5 +1,5 @@
 import { refusalDecision } from "./refusal.mjs";
-import { buildRetryFrames, isPlainUserMessage } from "./prompt.mjs";
+import { buildRetryFrames, isSeedableUserMessage } from "./prompt.mjs";
 
 export function assistantText(message) {
 	if (!message || message.role !== "assistant") return "";
@@ -22,7 +22,7 @@ export function seedableTail(messages) {
 	if (visible.length === 0) return false;
 	let index = visible.length - 1;
 	if (visible[index]?.role === "assistant") index -= 1;
-	return index >= 0 && isPlainUserMessage(visible[index]);
+	return index >= 0 && isSeedableUserMessage(visible[index]);
 }
 
 export class RetryState {

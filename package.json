@@ -1,7 +1,7 @@
 {
   "name": "pi-purge",
   "version": "0.1.0",
-  "description": "Pi extension for request-level prompt injection and bounded refusal retries",
+  "description": "Pi extension migrated from dsh-purge: DSH-style prompt layers with Pi-native tools and agent prompt",
   "type": "module",
   "license": "MIT",
   "keywords": [
@@ -17,6 +17,7 @@
     "extensions",
     "src",
     "bin",
+    "assets",
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"

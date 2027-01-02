@@ -37,6 +37,7 @@ test("CLI drives settings, prompt and probe state", async (t) => {
 	assert.equal((await run(["enable"], agent)).code, 0);
 	assert.equal((await run(["position", "tail"], agent)).code, 0);
 	assert.equal((await run(["boost", "off"], agent)).code, 0);
+	assert.equal((await run(["protocol", "off"], agent)).code, 0);
 	assert.equal((await run(["retry", "on"], agent)).code, 0);
 	assert.equal((await run(["retry", "seed", "off"], agent)).code, 0);
 	assert.equal((await run(["retry", "effort", "low"], agent)).code, 0);
@@ -58,6 +59,7 @@ test("CLI drives settings, prompt and probe state", async (t) => {
 	assert.equal(status.config.enabled, true);
 	assert.equal(status.config.injection.position, "tail");
 	assert.equal(status.config.injection.boost, false);
+	assert.equal(status.config.injection.protocol, false);
 	assert.equal(status.config.retry.enabled, true);
 	assert.equal(status.config.retry.seed, false);
 	assert.equal(status.config.retry.effort, "low");
@@ -66,7 +68,9 @@ test("CLI drives settings, prompt and probe state", async (t) => {
 	assert.equal((await run(["reset", "--yes"], agent)).code, 0);
 	status = JSON.parse((await run(["status", "--json"], agent)).stdout);
 	assert.equal(status.config.enabled, false);
-	assert.equal(status.prompt.empty, true);
+	assert.equal(status.config.injection.protocol, true);
+	assert.equal(status.prompt.source, "default");
+	assert.equal(status.prompt.empty, false);
 });
 
 test("CLI uses exit 2 for usage errors and 1 for bad configuration", async (t) => {

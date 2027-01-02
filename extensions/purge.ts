@@ -19,6 +19,7 @@ import {
 	setBoost,
 	setEnabled,
 	setInjectionPosition,
+	setProtocol,
 	setRetryEffort,
 	setRetryEnabled,
 	setRetryFlag,
@@ -140,7 +141,9 @@ export default function purgeExtension(pi: ExtensionAPI) {
 			const probe = await readProbe();
 			if (probe && !probe.invalid && !probe.expired && probe.verifiedAt === undefined) {
 				const text = assistantText(event.message);
-				if (text.includes(probe.nonce)) await verifyProbe(purgeDir(), probe.nonce);
+				if (text.includes(`[${probe.nonce}]`) || text.includes(probe.nonce)) {
+					await verifyProbe(purgeDir(), probe.nonce);
+				}
 			}
 		}
 
@@ -198,6 +201,14 @@ export default function purgeExtension(pi: ExtensionAPI) {
 					ctx.ui.notify(`强化段已${value === "on" ? "开启" : "关闭"}。`, "info");
 					break;
 				}
+
+				case "protocol": {
+					const value = parts[1];
+					if (value !== "on" && value !== "off") throw new Error("用法: /purge protocol on|off");
+					await setProtocol(value === "on");
+					ctx.ui.notify(`能力选用协议已${value === "on" ? "开启" : "关闭"}。`, "info");
+					break;
+				}
 				case "retry": {
 					const option = parts[1];
 					const value = parts[2];
@@ -233,7 +244,7 @@ export default function purgeExtension(pi: ExtensionAPI) {
 						}
 					} else if (action === "reset") {
 						await resetPrompt();
-						ctx.ui.notify("注入正文已恢复为空。", "info");
+						ctx.ui.notify("注入正文已恢复为 DSH 默认正文。", "info");
 					} else {
 						throw new Error("用法: /purge prompt edit|show|reset");
 					}
@@ -281,6 +292,7 @@ export default function purgeExtension(pi: ExtensionAPI) {
 				"编辑注入正文",
 				"查看实际注入",
 				"注入位置",
+				"能力选用协议开关",
 				"强化段开关",
 				"拒答重试设置",
 				"探针",
@@ -321,12 +333,16 @@ export default function purgeExtension(pi: ExtensionAPI) {
 					const { config } = await effectiveConfig();
 					await setBoost(!config.injection.boost);
 					ctx.ui.notify(`强化段已${config.injection.boost ? "关闭" : "开启"}。`, "info");
+				} else if (choice === "能力选用协议开关") {
+					const { config } = await effectiveConfig();
+					await setProtocol(config.injection.protocol === false);
+					ctx.ui.notify(`能力选用协议已${config.injection.protocol === false ? "开启" : "关闭"}。`, "info");
 				} else if (choice === "拒答重试设置") {
 					await openRetryMenu(ctx);
 				} else if (choice === "探针") {
 					await openProbeMenu(ctx);
 				} else if (choice === "重置注入正文") {
-					const ok = await ctx.ui.confirm("重置注入正文？", "自定义正文会被清空，恢复默认空正文。");
+					const ok = await ctx.ui.confirm("重置注入正文？", "自定义正文会被移除，恢复内置 DSH 默认正文。");
 					if (ok) {
 						await resetPrompt();
 						ctx.ui.notify("注入正文已重置。", "info");
